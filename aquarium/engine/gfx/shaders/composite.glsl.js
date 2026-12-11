@@ -180,8 +180,8 @@ import { MAT_RECEIVE_SCALE } from '../material.js';
 
 /** uniform slots of the analytic point lights. composite.js shows POINT_BUDGET (12) of them in full and fades the rest
  *  in the remaining slots; the loop stops at u_ptCount, so unused slots cost nothing. */
-export const MAX_POINTS = 16;
-export const MAX_AREAS = 8;
+export const MAX_POINTS = 2;
+export const MAX_AREAS = 1;
 
 export const COMPOSITE_FS = /* glsl */`${HEADER}
 #define MAX_POINTS ${MAX_POINTS}
