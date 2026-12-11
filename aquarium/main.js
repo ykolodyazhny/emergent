@@ -6,6 +6,8 @@ import plan from './plan.json' with { type: 'json' };
 import { createApp, setFrame, withUrlEnv, bakeScene, blockoutScene, buildPalette, registerPalette, STEP,
   shapeOf, formOf, materialOf, paintSurface } from './engine/pixelcore.js';
 import { createTank, RAMP_LIST } from './tank.js';
+import { createRaster, loadBackdrop } from './raster.js';
+import { BG, DEPTH } from './backdrop.js';
 
 const [W, H] = plan.size;
 setFrame(W, H);
@@ -36,6 +38,23 @@ function applyDaylight(/** @type {number} */ k) {
   g.saturation = 0.8 + 0.2 * k;
 }
 
+/** the autosave: restore on start, save every 10 s and when the tab hides @param {ReturnType<typeof createTank>} tank */
+function persist(tank) {
+  try { tank.load(JSON.parse(localStorage.getItem(KEY) || 'null')); } catch { /* a first visit, or storage is off */ }
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(tank.save())); } catch { /* ignore */ } };
+  setInterval(save, 10000);
+  addEventListener('pagehide', save); addEventListener('visibilitychange', () => { if (document.hidden) save(); });
+}
+/** a click or tap on the frame (drawn at the largest whole-number scale that fits, centred) drops food @param {HTMLCanvasElement} canvas @param {ReturnType<typeof createTank>} tank */
+function feedOnClick(canvas, tank) {
+  canvas.addEventListener('pointerdown', (e) => {
+    const r = canvas.getBoundingClientRect(), dpr = canvas.width / r.width, k = Math.max(1, Math.floor(Math.min(canvas.width / W, canvas.height / H)));
+    const px = (e.clientX - r.left) * dpr, py = (e.clientY - r.top) * dpr, ox = (canvas.width - W * k) / 2, oy = (canvas.height - H * k) / 2;
+    tank.feed((px - ox) / k, (py - oy) / k);
+  });
+}
+
+// ---- 1. the GPU path: the engine's deferred lighting ------------------------------------------------------------
 /** @param {any} app */
 const scene = (app) => {
   let tank = createTank(SEED);
@@ -46,18 +65,8 @@ const scene = (app) => {
       app.renderer.setEnvironment(ENV);
       app.renderer.preloadPalette('plan');
       app.setLayers(baked);
-      try { tank.load(JSON.parse(localStorage.getItem(KEY) || 'null')); } catch { /* a first visit, or storage is off */ }
-      const save = () => { try { localStorage.setItem(KEY, JSON.stringify(tank.save())); } catch { /* ignore */ } };
-      setInterval(save, 10000);
-      addEventListener('pagehide', save); addEventListener('visibilitychange', () => { if (document.hidden) save(); });
-      const canvas = /** @type {HTMLCanvasElement} */ (document.getElementById('view'));
-      canvas.addEventListener('pointerdown', (e) => {
-        // the frame is drawn at the largest whole-number scale that fits, centred
-        const r = canvas.getBoundingClientRect(), k = Math.max(1, Math.floor(Math.min(canvas.width / W, canvas.height / H)));
-        const dpr = canvas.width / r.width, px = (e.clientX - r.left) * dpr, py = (e.clientY - r.top) * dpr;
-        const ox = (canvas.width - W * k) / 2, oy = (canvas.height - H * k) / 2;
-        tank.feed((px - ox) / k, (py - oy) / k);
-      });
+      persist(tank);
+      feedOnClick(/** @type {HTMLCanvasElement} */ (document.getElementById('view')), tank);
     },
     update() {
       tank.step(STEP);
@@ -66,22 +75,65 @@ const scene = (app) => {
     /** @param {number} t */
     time(t) { tank = createTank(SEED); for (let i = 0, n = Math.round(t / STEP); i < n; i++) tank.step(STEP); },
     /** @param {any} r */
-    render(r) { tank.draw(r.batch); },
+    render(r) { if (!params0.has('bg')) tank.draw(r.batch); },
     inspect: () => ({ warnings: B.warnings, ...tank.inspect() }),
     boxes: () => tank.boxes(),
   };
 };
 
-const app = await createApp({ canvas: /** @type {HTMLCanvasElement} */ (document.getElementById('view')), width: W, height: H,
-  seed: B.seed, rendererOptions: { depth: B.stack.depth, quality: params0.get('q') && params0.get('q') !== 'auto' ? params0.get('q') : 'med' }, scenes: { main: scene }, initial: 'main' });
-// a GPU reset (driver timeout, sleep/wake) loses the context; if the engine cannot rebuild it, start over from the autosave
-{
-  const c = /** @type {HTMLCanvasElement} */ (document.getElementById('view'));
-  c.addEventListener('webglcontextrestored', () => {
-    const n = Number(sessionStorage.getItem('aq.reloads') || 0);
-    if (n < 3) { sessionStorage.setItem('aq.reloads', String(n + 1)); setTimeout(() => location.reload(), 1200); }
-  });
-  setTimeout(() => sessionStorage.removeItem('aq.reloads'), 60000);   // a minute of calm forgives earlier resets
+// ---- 2. the software path: the same tank, drawn by raster.js on a plain 2D canvas ---------------------------------
+let canvasMode = false;
+async function startCanvasMode(/** @type {string} */ why) {
+  if (canvasMode) return; canvasMode = true;
+  console.info('aquarium: software renderer (' + why + ')');
+  try { localStorage.setItem(MODE, 'canvas'); } catch { /* ignore */ }
+  const old = /** @type {HTMLCanvasElement} */ (document.getElementById('view')); old.style.display = 'none';
+  const c = document.createElement('canvas'); c.width = W; c.height = H; c.id = 'view2d';
+  c.style.cssText = 'position:fixed;left:50%;top:50%;image-rendering:pixelated;image-rendering:crisp-edges;transform:translate(-50%,-50%)';
+  document.body.appendChild(c);
+  const ctx = /** @type {CanvasRenderingContext2D} */ (c.getContext('2d'));
+  const fit = () => { const dpr = devicePixelRatio || 1, k = Math.max(1, Math.floor(Math.min(innerWidth * dpr / W, innerHeight * dpr / H))); c.style.width = (W * k) / dpr + 'px'; c.style.height = (H * k) / dpr + 'px'; };
+  fit(); addEventListener('resize', fit);
+  const veil = document.createElement('div');       // moonlight: a blue wash over the frame
+  veil.style.cssText = 'position:fixed;inset:0;pointer-events:none;background:#1c3c9a;opacity:0;mix-blend-mode:multiply';
+  document.body.appendChild(veil);
+  const { bg, z } = await loadBackdrop(BG, DEPTH, W, H);
+  const R = createRaster(W, H, bg, z), tank = createTank(SEED);
+  persist(tank);
+  c.addEventListener('pointerdown', (e) => { const r = c.getBoundingClientRect(); tank.feed(((e.clientX - r.left) / r.width) * W, ((e.clientY - r.top) / r.height) * H); });
+  let last = performance.now(), acc = 0;
+  const frame = (/** @type {number} */ now) => {
+    acc = Math.min(0.25, acc + (now - last) / 1000); last = now;
+    while (acc >= STEP) { tank.step(STEP); acc -= STEP; }
+    if ((tank.tick & 31) === 0) {
+      const k = SAFE ? 1 : daylightAt(Date.now()); tank.setDaylight(k);
+      c.style.filter = `brightness(${(0.55 + 0.45 * k).toFixed(3)}) saturate(${(0.8 + 0.2 * k).toFixed(3)})`; veil.style.opacity = String(((1 - k) * 0.3).toFixed(3));
+    }
+    R.begin(); if (!params0.has('bg')) tank.draw(R); R.flush(ctx);
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+  /** @type {any} */ (globalThis).__aquarium = { tank, mode: 'canvas' };
 }
-if (params0.get('q') !== 'low' && app.renderer?.setAutoQuality) app.renderer.setAutoQuality(true);
-app.start();
+
+// ---- which path ---------------------------------------------------------------------------------------------------
+const MODE = 'emergent.aquarium.mode';
+let remembered = null; try { remembered = localStorage.getItem(MODE); } catch { /* ignore */ }
+if (params0.has('canvas') || (remembered === 'canvas' && !params0.has('gl'))) {
+  await startCanvasMode(params0.has('canvas') ? '?canvas' : 'remembered: the GPU path failed here before; add ?gl=1 to try it again');
+} else {
+  /** @type {any} */ let app = null;
+  const bail = (/** @type {any} */ e) => {
+    const msg = String(e?.message ?? e?.reason?.message ?? e?.reason ?? e);
+    if (/link failed|\[gl\]|\[renderer\]|WebGL|shader/i.test(msg)) { try { app?.stop(); } catch { /* ignore */ } startCanvasMode('the GPU path failed: ' + msg.slice(0, 120)); }
+  };
+  addEventListener('error', bail); addEventListener('unhandledrejection', bail);
+  try {
+    app = await createApp({ canvas: /** @type {HTMLCanvasElement} */ (document.getElementById('view')), width: W, height: H,
+      seed: B.seed, rendererOptions: { depth: B.stack.depth, quality: params0.get('q') && params0.get('q') !== 'auto' ? params0.get('q') : 'med' }, scenes: { main: scene }, initial: 'main' });
+    // a GPU reset (driver timeout, sleep/wake) loses the context; if the engine cannot rebuild it, switch to software
+    /** @type {HTMLCanvasElement} */ (document.getElementById('view')).addEventListener('webglcontextrestored', () => setTimeout(() => { if (!app?.renderer) startCanvasMode('GPU context lost'); }, 800));
+    if (params0.get('q') !== 'low' && app.renderer?.setAutoQuality) app.renderer.setAutoQuality(true);
+    app.start();
+  } catch (e) { bail(e); if (!canvasMode) throw e; }
+}
