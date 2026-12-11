@@ -13,7 +13,8 @@ const B = blockoutScene(plan, { view: [W, H], paint: { shapeOf, formOf, material
 registerPalette('plan', buildPalette({ colors: B.colors, ramps: RAMP_LIST }));
 // the hood's light enters from above: long soft shafts through the water, frozen in the far planes' own px
 const SHAFTS = { mode: 'parallel', dir: [0.12, 1], color: [0.42, 0.78, 0.9], intensity: 0.2, levels: 2, zNear: 0.5, streak: { scale: 30, contrast: 0.4 } };
-const ENV = withUrlEnv(B.stack.apply({ ...B.env, palette: 'plan', shafts: SHAFTS, bloom: { halo: 0 }, lights: { dither: 0.02 } }));
+const SAFE = new URLSearchParams(globalThis.location?.search ?? '').has('safe');   // ?safe: no god-rays, no day/night grade
+const ENV = withUrlEnv(B.stack.apply({ ...B.env, palette: 'plan', ...(SAFE ? {} : { shafts: SHAFTS }), bloom: { halo: 0 }, lights: { dither: 0.02 } }));
 
 const params = new URLSearchParams(globalThis.location?.search ?? '');
 const SEED = Number(params.get('seed') ?? B.seed ?? 7);
@@ -28,6 +29,7 @@ function daylightAt(/** @type {number} */ ms) {
 }
 /** the hood's light dims to a blue moonlight; the baked scene and the palette stay as they are */
 function applyDaylight(/** @type {number} */ k) {
+  if (SAFE) return;
   const g = ENV.grade || (ENV.grade = {});
   g.exposure = 0.38 + 0.62 * k; g.tint = [0.72 + 0.28 * k, 0.86 + 0.14 * k, 1];
   g.saturation = 0.8 + 0.2 * k;
