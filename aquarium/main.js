@@ -13,8 +13,9 @@ const B = blockoutScene(plan, { view: [W, H], paint: { shapeOf, formOf, material
 registerPalette('plan', buildPalette({ colors: B.colors, ramps: RAMP_LIST }));
 // the hood's light enters from above: long soft shafts through the water, frozen in the far planes' own px
 const SHAFTS = { mode: 'parallel', dir: [0.12, 1], color: [0.42, 0.78, 0.9], intensity: 0.2, levels: 2, zNear: 0.5, streak: { scale: 30, contrast: 0.4 } };
-const SAFE = new URLSearchParams(globalThis.location?.search ?? '').has('safe');   // ?safe: no god-rays, no day/night grade
-const ENV = withUrlEnv(B.stack.apply({ ...B.env, palette: 'plan', ...(SAFE ? {} : { shafts: SHAFTS }), bloom: { halo: 0 }, lights: { dither: 0.02 } }));
+const params0 = new URLSearchParams(globalThis.location?.search ?? '');
+const SAFE = params0.has('safe');   // ?safe: no day/night grade.  ?rays=1 turns the (heavy) god-rays on
+const ENV = withUrlEnv(B.stack.apply({ ...B.env, palette: 'plan', ...(SAFE || !params0.has('rays') ? {} : { shafts: SHAFTS }), bloom: { halo: 0 }, lights: { dither: 0.02 } }));
 
 const params = new URLSearchParams(globalThis.location?.search ?? '');
 const SEED = Number(params.get('seed') ?? B.seed ?? 7);
@@ -72,5 +73,15 @@ const scene = (app) => {
 };
 
 const app = await createApp({ canvas: /** @type {HTMLCanvasElement} */ (document.getElementById('view')), width: W, height: H,
-  seed: B.seed, rendererOptions: { depth: B.stack.depth }, scenes: { main: scene }, initial: 'main' });
+  seed: B.seed, rendererOptions: { depth: B.stack.depth, quality: params0.get('q') && params0.get('q') !== 'auto' ? params0.get('q') : 'med' }, scenes: { main: scene }, initial: 'main' });
+// a GPU reset (driver timeout, sleep/wake) loses the context; if the engine cannot rebuild it, start over from the autosave
+{
+  const c = /** @type {HTMLCanvasElement} */ (document.getElementById('view'));
+  c.addEventListener('webglcontextrestored', () => {
+    const n = Number(sessionStorage.getItem('aq.reloads') || 0);
+    if (n < 3) { sessionStorage.setItem('aq.reloads', String(n + 1)); setTimeout(() => location.reload(), 1200); }
+  });
+  setTimeout(() => sessionStorage.removeItem('aq.reloads'), 60000);   // a minute of calm forgives earlier resets
+}
+if (params0.get('q') !== 'low' && app.renderer?.setAutoQuality) app.renderer.setAutoQuality(true);
 app.start();
